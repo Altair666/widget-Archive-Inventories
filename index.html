@@ -300,7 +300,7 @@ td.reg-cp:hover .reg-cp-num:has(+ .reg-cp-pencil),.reg-cp-num:has(+ .reg-cp-penc
   <div class="conn-dot" id="connDot"></div>
   <span class="conn-lbl" id="connLbl">Ожидание Grist…</span>
 </div>
-<footer class="ver-footer">v0.22.0</footer>
+<footer class="ver-footer">v0.23.0</footer>
 
 <script>
 'use strict';
@@ -1733,8 +1733,9 @@ function renderRegistry() {
 function editableRow(r) {
   var frag = document.createDocumentFragment();
 
-  // ЭКЗ. при правке строки не меняем — у ячейки свой карандаш.
-  frag.appendChild(copiesCell(r, true));
+  var tdCopies = copiesCell(r, true);
+  var inCopies = tdCopies.querySelector('input');
+  frag.appendChild(tdCopies);
 
   // № — формульная колонка Grist, здесь только превью того, что она посчитает.
   var origYear = dateToYear(r.IssueDate);
@@ -1780,7 +1781,11 @@ function editableRow(r) {
   saveBtn.addEventListener('click', function () {
     var c = cascade.getValue();
     var fields = { IssueDate: inputValueToDate(inDate.value) };
-    // Заказ/изделия/документы не трогали — пишем только дату: у старых описей
+    if (inCopies) {
+      if (!inCopies.reportValidity()) return;
+      if (inCopies.valueAsNumber !== Number(inCopies.defaultValue)) fields.Copies = inCopies.valueAsNumber;
+    }
+    // Заказ/изделия/документы не трогали — у старых описей
     // не затираем извещения и документы.
     if (c.dirty) {
       if (c.order && (!c.products.length || !c.documents.length)) {
@@ -2306,20 +2311,22 @@ function actionCell(btns) {
   td.appendChild(wrap);
   return td;
 }
-// Ячейка ЭКЗ. — кол-во экземпляров описи (Copies; 0/пусто = 1). readOnly —
-// только число (в режиме правки строки); иначе карандаш открывает инпут с
-// ✓/✕ прямо в ячейке. Без колонки Copies в таблице — число без карандаша.
-function copiesCell(r, readOnly) {
+// ЭКЗ. (Copies; 0/пусто = 1): при правке строки сохраняем общим ✓,
+// при правке ячейки — собственными ✓/✕. Без колонки Copies показываем число.
+function copiesCell(r, rowEditing) {
   var td = document.createElement('td');
   td.className = 'reg-dl reg-cp';
   var raw = state.rawById[r.id];
   var n = raw && raw.copies > 0 ? raw.copies : 1;
-  if (!readOnly && state.editingCopiesId === r.id && state.hasCopiesCol) {
+  if (state.hasCopiesCol && (rowEditing || state.editingCopiesId === r.id)) {
     var edit = document.createElement('div');
     edit.className = 'reg-cp-wrap reg-cp-edit';
     var inp = document.createElement('input');
     inp.className = 'form-input mono'; inp.type = 'number';
-    inp.min = '1'; inp.step = '1'; inp.required = true; inp.value = n; inp.title = 'Количество экземпляров';
+    inp.min = '1'; inp.step = '1'; inp.required = true; inp.defaultValue = n; inp.title = 'Количество экземпляров';
+    edit.appendChild(inp);
+    td.appendChild(edit);
+    if (rowEditing) return td;
     var save = iconButton('cell-edit-btn save', checkSvg(), 'Сохранить');
     var cancel = iconButton('cell-edit-btn cancel', xSvg(), 'Отмена');
     function doSave() {
@@ -2338,8 +2345,7 @@ function copiesCell(r, readOnly) {
       if (e.key === 'Enter') doSave();
       else if (e.key === 'Escape') doCancel();
     });
-    edit.appendChild(inp); edit.appendChild(save); edit.appendChild(cancel);
-    td.appendChild(edit);
+    edit.appendChild(save); edit.appendChild(cancel);
     setTimeout(function () { inp.focus(); inp.select(); }, 0);
     return td;
   }
@@ -2349,7 +2355,7 @@ function copiesCell(r, readOnly) {
   num.className = 'reg-cp-num mono';
   num.textContent = n;
   wrap.appendChild(num);
-  if (!readOnly && state.hasCopiesCol) {
+  if (!rowEditing && state.hasCopiesCol) {
     var pen = iconButton('cell-edit-btn reg-cp-pencil', pencilSvg(), 'Изменить кол-во экземпляров');
     pen.addEventListener('click', function () {
       state.editingCopiesId = r.id;
