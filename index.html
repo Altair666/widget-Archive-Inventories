@@ -288,7 +288,7 @@ html,body{height:100%;overflow:hidden;font-family:var(--sans);font-size:13px;col
   <div class="conn-dot" id="connDot"></div>
   <span class="conn-lbl" id="connLbl">Ожидание Grist…</span>
 </div>
-<footer class="ver-footer">v0.20.0</footer>
+<footer class="ver-footer">v0.21.0</footer>
 
 <script>
 'use strict';
@@ -550,6 +550,9 @@ function loadRefData() {
         date: nt.IssueDate ? nt.IssueDate[i] : null,
         dn: root ? root.dn : '',
         product: root ? root.name : (nt.ProductName ? nt.ProductName[i] : ''),
+        // Кол-во листов самого извещения (для «Описи копий извещений»).
+        pages: nt.NumberOfNoticePages ?
+          (nt.NumberOfNoticePages[i] != null && nt.NumberOfNoticePages[i] !== '' ? nt.NumberOfNoticePages[i] : 1) : 1,
         docs: nt.DocumentDesignations ? decodeList(nt.DocumentDesignations[i]) : []
       });
     });
@@ -580,7 +583,9 @@ function loadRefData() {
         order: own.Order && typeof own.Order[i] === 'number' ? own.Order[i] : 0,
         products: products,
         notices: own.Notices ? decodeList(own.Notices[i]) : [],
-        documents: own.Documents ? decodeList(own.Documents[i]) : []
+        documents: own.Documents ? decodeList(own.Documents[i]) : [],
+        // Кол-во экземпляров описи (колонка Copies, 0/пусто = 1).
+        copies: own.Copies && typeof own.Copies[i] === 'number' && own.Copies[i] > 0 ? own.Copies[i] : 1
       };
     });
     state.rawById = raw;
@@ -1817,6 +1822,8 @@ function recordView(r) {
 // Одна опись — один PDF: сначала опись копий (извещения), затем опись
 // электронных документов (купленные документы). Каждая часть — со своей
 // нумерацией листов и своими подписями, как на скане «Опись 13-2025.pdf».
+// Экземпляров (Copies) больше одного — вся опись повторяется в том же PDF,
+// у каждого повтора «Экз. №k» в правом верхнем углу каждого листа.
 var OPIS_ASSETS = ['opis_layout.json', 'times-cp1251.ttf', 'timesbd-cp1251.ttf',
   'opis_copies_1.pdf', 'opis_copies_1a.pdf', 'opis_edocs_1.pdf', 'opis_edocs_1a.pdf'];
 var opisAssetsPromise = null;
@@ -2070,17 +2077,21 @@ function opisGroupRows(items) {
 }
 
 function gatherOpisData(r) {
-  var raw = state.rawById[r.id] || { order: 0, products: [], notices: [], documents: [] };
+  var raw = state.rawById[r.id] || { order: 0, products: [], notices: [], documents: [], copies: 1 };
+  // Кол-во экземпляров описи (колонка Copies, 0/пусто = 1): сколько раз
+  // повторить опись в одном PDF и что писать в колонке «Кол-во экз.».
+  var copiesCount = raw.copies || 1;
   var copies = opisGroupRows(raw.notices.map(function (id) {
-    var n = state.noticesById[id] || { number: '#' + id, product: '' };
+    var n = state.noticesById[id] || { number: '#' + id, product: '', pages: 1 };
     return { product: n.product, sortKey: (n.date || 0) + ' ' + n.number,
-             row: { designation: n.number, sheets: 1, copies: 1 } };
+             row: { designation: n.number,
+                    sheets: n.pages != null && n.pages !== '' ? n.pages : 1, copies: copiesCount } };
   }));
   var edocs = opisGroupRows(raw.documents.map(function (id) {
     var d = state.docsById[id] || { des: '#' + id, inv: '', sheets: null, version: null, product: 0 };
     return { product: opisProductName(d.product), sortKey: d.inv || d.des,
              row: { inv: d.inv, designation: d.des, ext: d.version != null && d.version !== '' ? d.version + '.pdf' : '',
-                    signature: d.signature || '', sheets: d.sheets, copies: 1 } };
+                    signature: d.signature || '', sheets: d.sheets, copies: copiesCount } };
   }));
   var products = [];
   copies.concat(edocs).forEach(function (row) { if (row.group && products.indexOf(row.group) === -1) products.push(row.group); });
@@ -2107,7 +2118,10 @@ function gatherOpisData(r) {
     address: firmAddress(r.Destination) || r.Address || '',
     product: product,
     volumeProduct: product,
-    volumes: 1,
+    // Кол-во томов = кол-во изделий в описи (не документов).
+    volumes: products.length || 1,
+    // >1 — вся опись повторяется в PDF, у каждого повтора «Экз. №k».
+    exemplars: copiesCount,
     owner: 'ООО «ЛМП»',
     compiledDate: r.IssueDate ? formatDate(r.IssueDate) : '',
     copies: copies,
@@ -2115,7 +2129,8 @@ function gatherOpisData(r) {
   };
 }
 
-function buildOpisPdfBytes(data, A) {
+// Один экземпляр описи (обе части, поля второй части с префиксом E_).
+function buildOpisExemplar(data, A) {
   var parts = [];
   if (data.copies.length) parts.push(['copies', data.copies]);
   if (data.edocs.length) parts.push(['edocs', data.edocs]);
@@ -2151,6 +2166,63 @@ function buildOpisPdfBytes(data, A) {
         }
       });
       return out.save();
+    });
+  });
+}
+
+// Copies > 1: та же опись повторяется в одном PDF N раз (поля-адреса и
+// подписи в каждом экземпляре остаются редактируемыми, с префиксом E{k}_),
+// у каждого повтора «Экз. №k» в правом верхнем углу каждого листа. При
+// одном экземпляре подписи нет.
+function buildOpisPdfBytes(data, A) {
+  var PDFLib = window.PDFLib;
+  var n = Math.max(1, Math.floor(Number(data.exemplars) || 1));
+  return buildOpisExemplar(data, A).then(function (bytes) {
+    if (n === 1) return bytes;
+    var per = 0;
+    return PDFLib.PDFDocument.load(bytes).then(function (out) {
+      out.catalog.getOrCreateAcroForm().dict.set(PDFLib.PDFName.of('NeedAppearances'), PDFLib.PDFBool.False);
+      per = out.getPageCount();
+      var chain = Promise.resolve();
+      for (var k = 2; k <= n; k++) {
+        (function (k) {
+          chain = chain.then(function () {
+            return PDFLib.PDFDocument.load(bytes).then(function (src) {
+              src.getForm().getFields().forEach(function (f) { f.acroField.setPartialName('E' + k + '_' + f.getName()); });
+              return out.copyPages(src, src.getPageIndices());
+            }).then(function (pages) {
+              var acro = out.getForm().acroForm, seen = {};
+              pages.forEach(function (pg) {
+                out.addPage(pg);
+                var annots = pg.node.Annots();
+                if (!annots) return;
+                for (var i = 0; i < annots.size(); i++) {
+                  var ref = annots.get(i);
+                  var annot = out.context.lookup(ref);
+                  if (!annot || !annot.get || String(annot.get(PDFLib.PDFName.of('Subtype'))) !== '/Widget') continue;
+                  var parent = annot.get(PDFLib.PDFName.of('Parent'));
+                  var fieldRef = parent instanceof PDFLib.PDFRef ? parent : ref;
+                  if (seen[fieldRef.toString()]) continue;
+                  seen[fieldRef.toString()] = true;
+                  acro.addField(fieldRef);
+                }
+              });
+            });
+          });
+        })(k);
+      }
+      return chain.then(function () {
+        out.registerFontkit(window.fontkit);
+        return out.embedFont(A['times-cp1251.ttf'], { subset: false });
+      }).then(function (font) {
+        for (var i = 0; i < out.getPageCount(); i++) {
+          var pg = out.getPage(i), ex = Math.floor(i / per) + 1;
+          var t = 'Экз. №' + ex, size = 11;
+          pg.drawText(t, { x: pg.getWidth() - 28 - font.widthOfTextAtSize(t, size),
+                           y: pg.getHeight() - 24, size: size, font: font });
+        }
+        return out.save();
+      });
     });
   });
 }
