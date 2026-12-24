@@ -181,6 +181,18 @@ html,body{height:100%;overflow:hidden;font-family:var(--sans);font-size:13px;col
 
 .reg-ed-head{color:#E07B1F}
 .reg-ed-wrap{flex-direction:column;gap:2px}
+/* Ячейка ЭКЗ. (кол-во экземпляров): номер по центру, на наведение он
+   растворяется и появляется карандаш; в правке — инпут и ✓ над ✕. */
+.reg-cp{position:relative}
+.reg-cp-wrap{display:flex;align-items:center;justify-content:center;gap:2px;width:100%}
+.reg-cp-wrap .cell-edit-btn{width:16px;height:16px}
+.reg-cp-edit{flex-direction:column;gap:2px}
+.reg-cp-num{transition:opacity .12s}
+.reg-cp-pencil{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);opacity:0;transition:opacity .12s}
+td.reg-cp:hover .reg-cp-pencil,.reg-cp-pencil:focus-visible{opacity:1}
+td.reg-cp:hover .reg-cp-num:has(+ .reg-cp-pencil),.reg-cp-num:has(+ .reg-cp-pencil:focus-visible){opacity:0}
+.reg-cp-edit input.form-input{padding:0 2px;text-align:center;appearance:textfield}
+.reg-cp-edit input::-webkit-inner-spin-button,.reg-cp-edit input::-webkit-outer-spin-button{appearance:none;margin:0}
 .cell-edit-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border:1px solid transparent;border-radius:4pt;background:transparent;color:#E07B1F;cursor:pointer;flex-shrink:0;transition:all .1s;padding:0}
 .cell-edit-btn:hover{background:#FFF4E6;color:#C5651A;border-color:#F5D4A0}
 .cell-edit-btn:disabled{opacity:.35;cursor:not-allowed}
@@ -288,7 +300,7 @@ html,body{height:100%;overflow:hidden;font-family:var(--sans);font-size:13px;col
   <div class="conn-dot" id="connDot"></div>
   <span class="conn-lbl" id="connLbl">Ожидание Grist…</span>
 </div>
-<footer class="ver-footer">v0.21.0</footer>
+<footer class="ver-footer">v0.22.0</footer>
 
 <script>
 'use strict';
@@ -339,7 +351,9 @@ var state = {
   regYearFilter: null,  // число года или null («Все»)
   regSort: { key: 'num', dir: 'desc' },
   expandedIds: {},     // описи с развёрнутым списком документов (>2 — свёрнуты)  // сортировка реестра: 'num' (год + №) | 'dest' (Куда)
-  editingId: null
+  editingId: null,
+  editingCopiesId: null, // опись с открытой правкой ячейки ЭКЗ. (карандаш)
+  hasCopiesCol: false  // колонка Copies есть в таблице (иначе карандаш не показываем)
 };
 
 function setConn(ok, label) {
@@ -589,6 +603,9 @@ function loadRefData() {
       };
     });
     state.rawById = raw;
+    // Колонка Copies может ещё не существовать (создаётся в таблице отдельно) —
+    // fetchTable отдаёт ключ для каждой колонки таблицы.
+    state.hasCopiesCol = !!own && 'Copies' in own;
     state.refsLoaded = true;
 
     formFirmCombo.refresh();
@@ -1426,6 +1443,9 @@ btnRegister.addEventListener('click', function () {
     Notices: ['L'].concat(c.notices),
     Documents: ['L'].concat(c.documents)
   };
+  // Новая опись — по умолчанию 2 экземпляра (поправить можно карандашом в
+  // ячейке ЭКЗ.); если колонки Copies в таблице ещё нет — не пишем.
+  if (state.hasCopiesCol) fields.Copies = 2;
   registering = true;
   syncRegisterBtn();
   grist.selectedTable.create({ fields: fields }).then(function () {
@@ -1505,14 +1525,15 @@ function updateRegYearScrollBtns() {
 
 var regBody = document.getElementById('regBody');
 
-// «Изделие» и «Обозначение»: 7% и 12% ширины реестра плюс 5 букв (~35px).
-// calc(% + px) в <col> Chromium не понимает — считаем в пикселях и
+// «Изделие» и «Обозначение»: 7% и 12% ширины реестра плюс запас («Изделие» —
+// ~2 буквы, «Обозначение» — 5 букв: пару знаков у «Изделия» забрала колонка
+// ЭКЗ.). calc(% + px) в <col> Chromium не понимает — считаем в пикселях и
 // пересчитываем при изменении размера окна.
 function sizeRegCols() {
   var w = regBody.clientWidth;
   var p = regBody.querySelector('.reg-col-prod'), d = regBody.querySelector('.reg-col-dn');
   if (!w || !p || !d) return;
-  p.style.width = Math.round(w * 0.07 + 35) + 'px';
+  p.style.width = Math.round(w * 0.07 + 17) + 'px';
   d.style.width = Math.round(w * 0.12 + 35) + 'px';
 }
 window.addEventListener('resize', sizeRegCols);
@@ -1577,18 +1598,19 @@ function renderRegistry() {
   }
 
   // «Документы» — по самой длинной строке документа во всех описях (моно
-  // 10.5px, знак 0.6em) плюс запас на 4 знака и паддинги ячейки; остаток
+  // 10.5px, знак 0.6em) плюс запас на 2 знака и паддинги ячейки; остаток
   // ширины забирает «Куда». «Изделие» и «Обозначение» — см. sizeRegCols.
+  // Колонка ЭКЗ. (40px) съела 2-3 знака у «Документов» и «Изделия».
   var maxDocLen = 0;
   state.records.forEach(function (r) {
     recordView(r).docs.forEach(function (d) { maxDocLen = Math.max(maxDocLen, docLine(d).length); });
   });
-  var docsColW = Math.ceil((maxDocLen + 4) * 10.5 * 0.6) + 16;
+  var docsColW = Math.ceil((maxDocLen + 2) * 10.5 * 0.6) + 16;
   var table = document.createElement('table');
   table.className = 'reg-table';
   table.innerHTML =
-    '<colgroup><col style="width:30px"><col style="width:52px"><col style="width:124px"><col><col class="reg-col-prod"><col class="reg-col-dn"><col style="width:8%"><col style="width:9%"><col style="width:' + docsColW + 'px"><col style="width:30px"></colgroup>' +
-    '<thead><tr><th class="reg-dl-head" title="Скачать опись (PDF)">' + downloadSvg() + '</th><th>' + sortHead('№', 'num') + '</th><th>Дата</th><th style="text-align:left">' + sortHead('Куда', 'dest') + '</th>' +
+    '<colgroup><col style="width:30px"><col style="width:40px"><col style="width:52px"><col style="width:124px"><col><col class="reg-col-prod"><col class="reg-col-dn"><col style="width:8%"><col style="width:9%"><col style="width:' + docsColW + 'px"><col style="width:30px"></colgroup>' +
+    '<thead><tr><th class="reg-dl-head" title="Скачать опись (PDF)">' + downloadSvg() + '</th><th class="reg-cp-head" title="Экземпляров — сколько раз опись повторяется в одном PDF">ЭКЗ.</th><th>' + sortHead('№', 'num') + '</th><th>Дата</th><th style="text-align:left">' + sortHead('Куда', 'dest') + '</th>' +
     '<th style="text-align:left">Изделие</th><th style="text-align:left">Обозначение</th><th style="text-align:left">Заказ</th>' +
     '<th style="text-align:left">Извещения</th>' +
     '<th style="text-align:left">Документы</th><th class="reg-dl-head reg-ed-head" title="Редактировать строку">' + pencilSvg() + '</th></tr></thead><tbody></tbody>';
@@ -1605,6 +1627,7 @@ function renderRegistry() {
       tbody.appendChild(tr);
       return;
     }
+    tr.appendChild(copiesCell(r, false));
 
     var v = recordView(r);
     // Больше двух документов или извещений — строка свёрнута, как в виджете
@@ -1692,7 +1715,7 @@ function renderRegistry() {
     }
 
     var editBtn = iconButton('cell-edit-btn', pencilSvg(), 'Редактировать');
-    editBtn.addEventListener('click', function () { state.editingId = r.id; renderRegistry(); });
+    editBtn.addEventListener('click', function () { state.editingId = r.id; state.editingCopiesId = null; renderRegistry(); });
     tr.appendChild(actionCell([editBtn]));
 
     tbody.appendChild(tr);
@@ -1709,6 +1732,9 @@ function renderRegistry() {
 
 function editableRow(r) {
   var frag = document.createDocumentFragment();
+
+  // ЭКЗ. при правке строки не меняем — у ячейки свой карандаш.
+  frag.appendChild(copiesCell(r, true));
 
   // № — формульная колонка Grist, здесь только превью того, что она посчитает.
   var origYear = dateToYear(r.IssueDate);
@@ -2277,6 +2303,62 @@ function actionCell(btns) {
   var wrap = document.createElement('div');
   wrap.className = 'reg-dl-wrap reg-ed-wrap';
   btns.forEach(function (b) { wrap.appendChild(b); });
+  td.appendChild(wrap);
+  return td;
+}
+// Ячейка ЭКЗ. — кол-во экземпляров описи (Copies; 0/пусто = 1). readOnly —
+// только число (в режиме правки строки); иначе карандаш открывает инпут с
+// ✓/✕ прямо в ячейке. Без колонки Copies в таблице — число без карандаша.
+function copiesCell(r, readOnly) {
+  var td = document.createElement('td');
+  td.className = 'reg-dl reg-cp';
+  var raw = state.rawById[r.id];
+  var n = raw && raw.copies > 0 ? raw.copies : 1;
+  if (!readOnly && state.editingCopiesId === r.id && state.hasCopiesCol) {
+    var edit = document.createElement('div');
+    edit.className = 'reg-cp-wrap reg-cp-edit';
+    var inp = document.createElement('input');
+    inp.className = 'form-input mono'; inp.type = 'number';
+    inp.min = '1'; inp.step = '1'; inp.required = true; inp.value = n; inp.title = 'Количество экземпляров';
+    var save = iconButton('cell-edit-btn save', checkSvg(), 'Сохранить');
+    var cancel = iconButton('cell-edit-btn cancel', xSvg(), 'Отмена');
+    function doSave() {
+      if (save.disabled || !inp.reportValidity()) return;
+      var v = inp.valueAsNumber;
+      save.disabled = true; cancel.disabled = true;
+      grist.selectedTable.update({ id: r.id, fields: { Copies: v } }).then(function () {
+        state.editingCopiesId = null;
+        renderRegistry();
+      }).catch(function (err) { save.disabled = false; cancel.disabled = false; showError(err); });
+    }
+    function doCancel() { state.editingCopiesId = null; renderRegistry(); }
+    save.addEventListener('click', doSave);
+    cancel.addEventListener('click', doCancel);
+    inp.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') doSave();
+      else if (e.key === 'Escape') doCancel();
+    });
+    edit.appendChild(inp); edit.appendChild(save); edit.appendChild(cancel);
+    td.appendChild(edit);
+    setTimeout(function () { inp.focus(); inp.select(); }, 0);
+    return td;
+  }
+  var wrap = document.createElement('div');
+  wrap.className = 'reg-cp-wrap';
+  var num = document.createElement('span');
+  num.className = 'reg-cp-num mono';
+  num.textContent = n;
+  wrap.appendChild(num);
+  if (!readOnly && state.hasCopiesCol) {
+    var pen = iconButton('cell-edit-btn reg-cp-pencil', pencilSvg(), 'Изменить кол-во экземпляров');
+    pen.addEventListener('click', function () {
+      state.editingCopiesId = r.id;
+      state.editingId = null;
+      renderRegistry();
+    });
+    wrap.appendChild(pen);
+  }
+  if (!state.hasCopiesCol) td.title = 'Колонки «Экземпляров» (Copies) нет в таблице — PDF печатает 1 экземпляр';
   td.appendChild(wrap);
   return td;
 }
